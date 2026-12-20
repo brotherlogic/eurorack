@@ -43,12 +43,13 @@ flowchart LR
 
 Each overnight session takes roughly **18–20 minutes** total (configurable via durations below).
 
-1. **Initialize Neutral State**
+1. **Initialize Neutral State & Cold-Boot Start**
+   * Wait for cold-switched rack power-up and USB-C MIDI enumeration.
    * Send neutral vanilla values to all MIDI Thing V2 ports:
      * Unipolar CC ports (`0 to +5V`): `CC = 0` (`0V`)
      * Bipolar CC ports (`-5V to +5V`): `CC = 64` (`0V`)
      * Note/Gate ports: all notes off, gates low (`0V`)
-     * If `clock_mode: midi_synced`, start a plain steady clock at `vanilla_clock_bpm`.
+   * Send **MIDI Start (`0xFA`)** so **`MIDI Thing V2 Out 2 (Run)`** goes **HIGH (`+5V`)**, starting Pam's Pro Workout on its internal clock from a cold boot. If `clock_mode: midi_synced`, also start the steady `vanilla_clock_bpm` clock.
    * Wait **2 seconds** for voltages and envelopes to settle.
 2. **Vanilla Baseline (`00_vanilla.wav` — 2 min)**
    * Record 2 minutes of the untouched self-playing patch at 48 kHz / 24-bit mono.
@@ -60,10 +61,10 @@ Each overnight session takes roughly **18–20 minutes** total (configurable via
      * Prior nights' summary notes (`night_1..N-1_report.md`)
      * DSP metrics + audio of `00_vanilla.wav`, current `best_round`, and the previous round
    * The LLM returns a short listening critique and a new **Structured MIDI Performance Spec (YAML/JSON)**.
-   * The deterministic MIDI engine plays that spec for 2 minutes while recording `01_round.wav` .. `06_round.wav`.
+   * The deterministic MIDI engine plays the spec for 2 minutes while recording `01_round.wav` .. `06_round.wav` (optionally sending **MIDI Stop `0xFC` → MIDI Start `0xFA`** between rounds to reset Pam's patterns to beat 1).
    * DSP guardrails + the multimodal LLM score the new recording. If it beats `best_round` (and passes guardrails), promote it to `best_round`; otherwise retain the previous `best_round` so a bad experiment never destroys progress.
 4. **Final Recording (`final_output.wav` — 4 min default, configurable)**
-   * Replay `best_round`'s MIDI spec and capture the final performance take.
+   * Replay `best_round`'s MIDI spec and capture the final performance take, then send **MIDI Stop (`0xFC`)** to cleanly stop Pam's.
 5. **Morning Artifacts**
    * `00_vanilla.wav`, `01_round.wav` .. `06_round.wav` + matching specs, `final_output.wav`, and `night_N_report.md` (scores, critique, winning spec summary, and lessons fed into Night `N+1`).
 
@@ -75,6 +76,7 @@ title: "Desert Telemetry"
 night: 1
 vibe_brief: "vibe_brief.md"
 clock_mode: self_clocked        # self_clocked (default) | midi_synced
+transport_run_out: 2            # MIDI Start (0xFA) drives Out 2 HIGH (+5V) -> Pam's Run on cold boot
 vanilla_clock_bpm: null         # set BPM only when clock_mode is midi_synced
 durations_sec:
   settle: 2
@@ -148,7 +150,7 @@ Configure this **once** via the browser web configurer (`befaco.org/configmidith
 | Out | Label | Mode | MIDI Source | Voltage Range | Vanilla Neutral | Typical Destinations |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **1** | **Master Clock** | Clock (24 PPQN) | MIDI Clock | `0 to +5V` | Stopped *(or steady BPM)* | Pam's `Clk` *(MIDI-synced weeks only)* |
-| **2** | **Clock Run** | Start / Stop | MIDI Start/Stop | `0 to +5V` | `0V` (Stopped) | Pam's `Run` *(MIDI-synced weeks only)* |
+| **2** | **Clock Run** | Start / Stop | MIDI Start/Stop | `0 to +5V` | **`+5V` via MIDI Start (`0xFA`) to cold-start Pam's** *(drops to `0V` on MIDI Stop `0xFC`)* | **Pam's `Run`** *(always patched for cold-boot start)* |
 | **3** | **Voice 1 Pitch** | Note (1V/Oct) | Ch 1 Note | `0 to +8V` | Idle / `0V` | Pixie `FM` / `V/Oct`, Resonate `V/Oct` |
 | **4** | **Voice 1 Gate** | Gate | Ch 1 Gate | `0 to +5V` | `0V` (Off) | Mojave `Freeze`, Pixie `Trig`, Resonate `Strum` |
 | **5** | **Voice 2 Pitch** | Note (1V/Oct) | Ch 2 Note | `0 to +8V` | Idle / `0V` | Second voice `V/Oct` / pitch offset |
@@ -161,8 +163,11 @@ Configure this **once** via the browser web configurer (`befaco.org/configmidith
 | **12** | **Mod F (Bi)** | MIDI CC | Ch 1 **CC 25** | **`-5V to +5V`** | `CC 25 = 64` (`0V`) | Mojave `Structure` / `Whirl`, Pixie `Model`, Dice `Bias` |
 
 ### Clocking Modes
-* **Self-Clocked Vanilla (Default):** Pam's Pro Workout runs on its own internal clock so the rack plays 100% standalone during the 2-minute vanilla recording (zero MIDI activity). The AI warps timing and probability via **Pam's `CV1` / `CV2`** (fed by unipolar `0–5V` MIDI Thing V2 outputs **Out 7 / Out 8**).
+* **Self-Clocked Vanilla (Default):** Pam's `Clk` stays **unpatched** so Pam's runs on its own internal BPM, while **`MIDI Thing V2 Out 2 -> Pam's Run`** **is** patched (with Pam's `Input: Run` set to `RUN`, the default). When the rack is cold-switched on overnight, the container sends **MIDI Start (`0xFA`)** to drive `Out 2` HIGH (`+5V`) and start Pam's automatically, and **MIDI Stop (`0xFC`)** when done. The AI warps timing and probability via **Pam's `CV1` / `CV2`** (fed by unipolar `0–5V` MIDI Thing V2 outputs **Out 7 / Out 8**).
 * **MIDI-Synced Vanilla (Optional for future weeks):** Patch `Out 1 -> Pam's Clk` and `Out 2 -> Pam's Run`, and set `clock_mode: midi_synced` with a `vanilla_clock_bpm` in the manifest. The baseline plays at that steady clock before the AI begins adjusting tempo and modulation.
+
+> [!TIP]
+> **Standalone Jamming Note:** When playing the rack standalone without USB MIDI connected, unplug the cable from Pam's `Run` jack — in `RUN` mode, a plugged-in `0V` cable holds Pam's stopped and blocks the front-panel Start button.
 
 ---
 
@@ -206,14 +211,15 @@ Keeps the current 7-module layout from [MODULES.md](file:///workspaces/eurorack/
 ## (b) Week 1 Incremental 5-Night Patch
 
 > [!TIP]
-> **Night 1 is designed to be dead simple and playable today.** Even before your container server is ready, you can patch those 6 cables, listen to the standalone Pixie groove, and sweep CC 22 & CC 23 from a laptop or MIDI controller to hear what the overnight AI will do.
+> **Night 1 is designed to be dead simple and playable today.** Even before your container server is ready, you can patch those 7 cables (leaving `Out 2 -> Pam's Run` unplugged while jamming standalone), listen to the Pixie groove, and sweep CC 22 & CC 23 from a laptop or MIDI controller to hear what the overnight AI will do.
 
-### Night 1 (Try Today!): The Breathing Macro Voice — *6 Cables Total (4 Standalone + 2 MIDI)*
+### Night 1 (Try Today!): The Breathing Macro Voice — *7 Cables Total (4 Standalone + 3 MIDI)*
 
-**Goal:** Get a self-playing, hypnotic **Pixie** voice running straight through **3x MIA** with zero external VCA or envelope needed (Pixie's built-in Low-Pass Gate handles plucks automatically), plus two MIDI Thing V2 modulation lanes ready to morph timbre and waveshape.
+**Goal:** Get a self-playing, hypnotic **Pixie** voice running straight through **3x MIA** with zero external VCA or envelope needed (Pixie's built-in Low-Pass Gate handles plucks automatically), plus **cold-boot Run control** into Pam's and two MIDI Thing V2 modulation lanes ready to morph timbre and waveshape.
 
 ```mermaid
 graph LR
+    MT2["MIDI Thing Out 2 (MIDI Start/Stop)"] -->|"Run (+5V)"| PRun["Pam's Run"]
     P1["Pam's Out 1 (x2 Euclid 7/16)"] -->|"Trig"| PTrig["Pixie Trig"]
     P2["Pam's Out 2 (/2 Quantized Random)"] -->|"V/Oct"| PVoct["Pixie V/Oct"]
     POut["Pixie Out"] -->|"Audio"| M1["3x MIA Sec 1A"]
@@ -223,17 +229,19 @@ graph LR
     MT10["MIDI Thing Out 10 (CC 23)"] -->|"Morph CV"| PMor["Pixie Morph CV"]
 ```
 
-**Cables (6 total):**
+**Cables (7 total):**
 1. **Pam's Out 1** -> **Pixie `Trig`**
 2. **Pam's Out 2** -> **Pixie `V/Oct`**
 3. **Pixie `Out`** -> **3x MIA Sec 1 Jack A**
 4. **3x MIA Sec 3 `Out`** -> **NiftyCASE `to out`** *(leave Sec 1 & 2 Outs empty to cascade)*
-5. **MIDI Thing V2 Out 9** *(Mod C, CC 22, `-5V..+5V`)* -> **Pixie `Timbre CV`**
-6. **MIDI Thing V2 Out 10** *(Mod D, CC 23, `-5V..+5V`)* -> **Pixie `Morph CV`**
+5. **MIDI Thing V2 Out 2** *(Clock Run, MIDI Start/Stop, `0..+5V`)* -> **Pam's `Run`** *(cold-boot start/stop; unplug only when jamming standalone without USB MIDI)*
+6. **MIDI Thing V2 Out 9** *(Mod C, CC 22, `-5V..+5V`)* -> **Pixie `Timbre CV`**
+7. **MIDI Thing V2 Out 10** *(Mod D, CC 23, `-5V..+5V`)* -> **Pixie `Morph CV`**
 
 **Module Settings:**
 * **Pam's Pro Workout:** Tempo **92 BPM**.
-  * **Out 1:** Modifier `x2`, Euclidean `Steps=16`, `Hits=7`, `Pad=0`, Waveform **Pulse**.
+  * **Settings:** Long-hold the Program knob on the main BPM screen → verify **`Input: Run`** is set to **`RUN`** (the default).
+  * **Out 1:** Modifier `x2`, **`Shape` = `Gate`** *(default square/pulse)*, **`Euclidean`**: turn **`Steps` = `16`** *(this reveals `Trigs` and `Pad`)*, then set **`Trigs` = `7`**, leave **`Pad` = `0`** and **`Rot` = `0`**.
   * **Out 2:** Modifier `/2`, Waveform **Random**, Quantize **Minor Pentatonic**, Level **~25–30%**, Loop **8 beats** (a repeating 8-beat phrase!).
 * **Pixie:**
   * Engine: Green Bank **#1 (Virtual Analog)** or **#2 (Waveshaper)**.
@@ -242,7 +250,7 @@ graph LR
   * `Timbre` & `Morph` main knobs: ~11 o'clock.
   * `Timbre CV` & `Morph CV` attenuverters: **~2 o'clock** (positive, moderate modulation depth).
 * **3x MIA:** Sec 1 Knob A **~1 o'clock** (clean level into audio interface); Sec 3 Knobs A & B dead-center **12 o'clock**.
-* **Active MIDI Ports Tonight (2):** `Out 9` (Timbre), `Out 10` (Morph).
+* **Active MIDI Ports Tonight (3):** `Out 2` (Pam's Run), `Out 9` (Timbre), `Out 10` (Morph).
 
 > [!TIP]
 > **Quick Manual Test Before the Server Is Built:** Listen to the standalone groove first with MIDI Thing V2 sitting at `0V`. Then plug your laptop into the 2HP USB-C port and slowly sweep **Ch 1 CC 22** (Timbre) and **CC 23** (Morph) — listen to how the voice opens from muted warm pulses into animated IDM textures.
@@ -275,7 +283,7 @@ graph LR
 **Module Settings:**
 * **Pam's:** In the menu, assign **`CV1`** to modulate Out 1 **`Skip` (probability)** *or* **BPM offset (±15%)** — at `0V` vanilla, Pam's plays completely straight; as the AI raises CC 20, rhythms breathe and drop ghosts.
 * **Dice:** Scale **Minor Pentatonic**, `Rate` **12 o'clock** (follows external clock), `Bias` **12 o'clock**, `Jitter` **10 o'clock**, `Deja Vu` **~1 o'clock** (repeating loop that gently mutates), `Spread` **10 o'clock**, `Steps` **12 o'clock**.
-* **Active MIDI Ports Tonight (4):** `Out 7`, `Out 9`, `Out 10`, `Out 11`.
+* **Active MIDI Ports Tonight (5):** `Out 2`, `Out 7`, `Out 9`, `Out 10`, `Out 11`.
 
 ---
 
@@ -303,7 +311,7 @@ graph LR
 
 **Module Settings:**
 * **Mojave:** `Mix` **1 o'clock**, `Rate` **11 o'clock**, `Distribute` **11 o'clock**, `Structure` **11 o'clock** (warm detune at vanilla; AI pushes above 12 for fifths/octaves), `Sky Mode` **Minor / Pentatonic**, `Drift` **11 o'clock**, `Whirl` **10 o'clock**, `Gust` **1:30** (diffusion reverb).
-* **Active MIDI Ports Tonight (6):** `Out 4`, `Out 7`, `Out 9`, `Out 10`, `Out 11`, `Out 12`.
+* **Active MIDI Ports Tonight (7):** `Out 2`, `Out 4`, `Out 7`, `Out 9`, `Out 10`, `Out 11`, `Out 12`.
 
 ---
 
@@ -330,7 +338,7 @@ graph LR
 
 **Module Settings:**
 * **Resonate:** Mode **Green (Modal Resonator)** or **Yellow (Sympathetic Strings)**; tune `Frequency` harmoniously with Pixie; `Structure` **11 o'clock**, `Brightness` **10 o'clock** (warm muted vanilla — gives MIDI Out 8 room to brighten upward!), `Damping` **1 o'clock**, `Position` **11 o'clock**.
-* **Active MIDI Ports Tonight (7):** `Out 4`, `Out 7`, `Out 8`, `Out 9`, `Out 10`, `Out 11`, `Out 12`.
+* **Active MIDI Ports Tonight (8):** `Out 2`, `Out 4`, `Out 7`, `Out 8`, `Out 9`, `Out 10`, `Out 11`, `Out 12`.
 
 ---
 
@@ -340,7 +348,8 @@ graph LR
 
 ```mermaid
 graph TD
-    subgraph MIDI["Befaco MIDI Thing V2 (9 Active Outs)"]
+    subgraph MIDI["Befaco MIDI Thing V2 (10 Active Outs)"]
+        MT2["Out 2 (Run)"]
         MT7["Out 7 (CC 20)"]
         MT8["Out 8 (CC 21)"]
         MT9["Out 9 (CC 22)"]
@@ -368,6 +377,7 @@ graph TD
         Out["NiftyCASE to out (Mono)"]
     end
 
+    MT2 -->|"Run"| Pams
     MT7 --> Pams
     Pams -->|"Out 1 Clock"| Dice
     Pams -->|"Out 2 Drift"| Moj
@@ -400,7 +410,7 @@ graph TD
   4. **Pam's Out 5** *(`/32` slow Sine, Level ~40%)* -> **Pixie `Level CV`** *(organic LPG swells)*
   5. **MIDI Thing V2 Out 3** *(Voice 1 Pitch, Ch 1 Note, `0..+8V`)* -> **Pixie `FM CV`** *(set Pixie's `FM` attenuverter gently around **1 o'clock**)*
   6. **MIDI Thing V2 Out 6** *(Voice 2 Gate, Ch 2 Gate)* -> **Mojave `Gen`** *(on-demand granular bursts)*
-* **Active MIDI Ports Tonight (9 of 12):** `Out 3`, `Out 4`, `Out 6`, `Out 7`, `Out 8`, `Out 9`, `Out 10`, `Out 11`, `Out 12`. *(Outs 1, 2, and 5 remain reserved for MIDI-synced weeks and a second note voice.)*
+* **Active MIDI Ports Tonight (10 of 12):** `Out 2`, `Out 3`, `Out 4`, `Out 6`, `Out 7`, `Out 8`, `Out 9`, `Out 10`, `Out 11`, `Out 12`. *(Outs 1 and 5 remain reserved for MIDI-synced weeks and a second note voice.)*
 
 ---
 
@@ -423,22 +433,23 @@ graph TD
 | **13** | N5 | **Pam's `Out 3`** (`/32` Sine) | **Resonate `Damping CV`** | Breathing plucky-to-glassy decay |
 | **14** | N5 | **Pam's `Out 4`** (`/16` Tri) | **Mojave `Rate CV`** | Subtle grain density drift |
 | **15** | N5 | **Pam's `Out 5`** (`/32` Sine) | **Pixie `Level CV`** | Slow LPG amplitude swells |
-| **16** | N5 | **MIDI Thing `Out 3`** (Ch1 Note) | **Pixie `FM CV`** | AI harmonic pitch bends / interval shifts |
-| **17** | N3 | **MIDI Thing `Out 4`** (Ch1 Gate) | **Mojave `Freeze`** | AI sustained frozen chord beds |
-| **18** | N5 | **MIDI Thing `Out 6`** (Ch2 Gate) | **Mojave `Gen`** | AI on-demand granular bursts |
-| **19** | N2 | **MIDI Thing `Out 7`** (CC 20, `0..5V`) | **Pam's `CV1`** | AI clock skip / BPM drift warp |
-| **20** | N4 | **MIDI Thing `Out 8`** (CC 21, `0..5V`) | **Resonate `Brightness CV`** | AI muted-bell to glassy chime sweep |
-| **21** | N1 | **MIDI Thing `Out 9`** (CC 22, `-5..+5V`) | **Pixie `Timbre CV`** | AI waveshape / harmonic character morph |
-| **22** | N1 | **MIDI Thing `Out 10`** (CC 23, `-5..+5V`) | **Pixie `Morph CV`** | AI pulse width / fold / LPG decay morph |
-| **23** | N2 | **MIDI Thing `Out 11`** (CC 24, `-5..+5V`) | **Dice `Spread CV`** | AI melodic range expansion & contraction |
-| **24** | N3 | **MIDI Thing `Out 12`** (CC 25, `-5..+5V`) | **Mojave `Structure CV`** | AI grain detune / fifths / octave shimmer |
+| **16** | N1 | **MIDI Thing `Out 2`** (Start/Stop) | **Pam's `Run`** | Cold-boot remote start/stop for Pam's internal clock |
+| **17** | N5 | **MIDI Thing `Out 3`** (Ch1 Note) | **Pixie `FM CV`** | AI harmonic pitch bends / interval shifts |
+| **18** | N3 | **MIDI Thing `Out 4`** (Ch1 Gate) | **Mojave `Freeze`** | AI sustained frozen chord beds |
+| **19** | N5 | **MIDI Thing `Out 6`** (Ch2 Gate) | **Mojave `Gen`** | AI on-demand granular bursts |
+| **20** | N2 | **MIDI Thing `Out 7`** (CC 20, `0..5V`) | **Pam's `CV1`** | AI clock skip / BPM drift warp |
+| **21** | N4 | **MIDI Thing `Out 8`** (CC 21, `0..5V`) | **Resonate `Brightness CV`** | AI muted-bell to glassy chime sweep |
+| **22** | N1 | **MIDI Thing `Out 9`** (CC 22, `-5..+5V`) | **Pixie `Timbre CV`** | AI waveshape / harmonic character morph |
+| **23** | N1 | **MIDI Thing `Out 10`** (CC 23, `-5..+5V`) | **Pixie `Morph CV`** | AI pulse width / fold / LPG decay morph |
+| **24** | N2 | **MIDI Thing `Out 11`** (CC 24, `-5..+5V`) | **Dice `Spread CV`** | AI melodic range expansion & contraction |
+| **25** | N3 | **MIDI Thing `Out 12`** (CC 25, `-5..+5V`) | **Mojave `Structure CV`** | AI grain detune / fifths / octave shimmer |
 
 ---
 
 ## 5-Night Habit & Experiment Checklist
 
-- [ ] **Sunday:** Mount MIDI Thing V2's 2HP USB-C expander, load the House Standard 12-output preset (`befaco.org/configmidithing2`), double-check **no CC 76–78 or 80**, confirm 3x MIA Sec 3 knobs are at 12 o'clock.
-- [ ] **Night 1:** Patch the 6-cable Pixie groove, enjoy the standalone pulse, and manually test CC 22 / CC 23 sweeps over USB-C.
+- [ ] **Sunday:** Mount MIDI Thing V2's 2HP USB-C expander, load the House Standard 12-output preset (`befaco.org/configmidithing2`), double-check **no CC 76–78 or 80**, verify Pam's **`Input: Run` = `RUN`**, and confirm 3x MIA Sec 3 knobs are at 12 o'clock.
+- [ ] **Night 1:** Patch the 7-cable Pixie groove (`Out 2 -> Pam's Run` for cold-boot start; unplug if testing standalone without USB MIDI), enjoy the pulse, and manually test CC 22 / CC 23 sweeps over USB-C.
 - [ ] **Night 2:** Hand rhythm/pitch to Dice and route AI timing warp (`Out 7 -> Pam's CV1`) + spread (`Out 11 -> Dice Spread`).
 - [ ] **Night 3:** Insert Mojave (`Out L -> 3x MIA Sec 1A`) and give the AI `Structure` shimmer (`Out 12`) + `Freeze` (`Out 4`).
 - [ ] **Night 4:** Bring in Resonate counterpoint (`Dice t3/X3`), Dune feedback, and AI `Brightness` (`Out 8`).
